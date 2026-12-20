@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,7 +8,11 @@ import { createTwoslasher } from 'twoslash';
 import ts from 'typescript';
 
 import { getTwoslashOptions } from '../dist/plugins/rehype/twoslash/config.js';
-import { createSandboxedTypeScript } from '../dist/plugins/rehype/twoslash/sandbox.js';
+import {
+  createSandboxedTypeScript,
+  ENVIRONMENT_CACHE_LIMIT,
+} from '../dist/plugins/rehype/twoslash/sandbox.js';
+import { serialize } from '../dist/server/index.js';
 
 const secret = 'twoslash-sandbox-secret';
 const secretDir = mkdtempSync(join(tmpdir(), 'twoslash-sandbox-'));
@@ -25,9 +29,12 @@ const symlinkedPackage = mkdtempSync(
 );
 symlinkSync(secretJson, join(symlinkedPackage, 'package.json'));
 symlinkSync(secretTs, join(symlinkedPackage, 'index.d.ts'));
+const nextDir = join(process.cwd(), '.next');
+const hadNextDir = existsSync(nextDir);
 test.after(() => {
   rmSync(symlinkedPackage, { recursive: true, force: true });
   rmSync(secretDir, { recursive: true, force: true });
+  if (!hadNextDir) rmSync(nextDir, { recursive: true, force: true });
 });
 
 const emitImport = (file) => `// @module: amd
@@ -121,4 +128,77 @@ test('virtual files and showEmit still work', () => {
     twoslasher(`// @showEmit\nconst x: number = 1;\nexport {}`, 'ts').code,
     /const x = 1;/
   );
+});
+
+test('files left out of the program do not leak into a later serialize', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const run = Date.now();
+  const block = (...lines) => ['```ts twoslash', ...lines, '```'].join('\n');
+  await serialize({
+    source: block(
+      '// @allowJs: false',
+      '// @filename: client.js',
+      `/** [docs](https://example.com/stale_${run}) */`,
+      `export const client = { stale_${run}: 1 };`,
+      '// @filename: index.ts',
+      'export {};'
+    ),
+    parseFrontmatter: false,
+  });
+  const { compiledSource } = await serialize({
+    source: block('// @noErrors', `// ${run}`, "import { client } from './client';", 'client;'),
+    parseFrontmatter: false,
+  });
+  assert.match(compiledSource, /PopupContent/);
+  assert.doesNotMatch(compiledSource, /stale_|example\.com/);
+});
+
+test('virtual files are deleted from the shared file system after every run', () => {
+  const file = `${process.cwd()}/removed.ts`;
+  const isGone = () =>
+    [...twoslasher.getCacheMap().values()].every((env) => !env.sys.fileExists(file));
+  twoslasher(
+    `// @filename: removed.ts\nexport const a = 1;\n// @filename: index.ts\nexport {};`,
+    'ts'
+  );
+  assert.ok(isGone());
+  assert.throws(() => twoslasher(`// @filename: removed.ts\nexport const a: number = 'a';`, 'ts'));
+  assert.ok(isGone());
+});
+
+test('@filename values that escape the project or shadow declarations are rejected', () => {
+  for (const filename of [
+    '../../../../lib.es5.d.ts',
+    'a/../../lib.es5.d.ts',
+    '..\\lib.es5.d.ts',
+    '/lib.es5.d.ts',
+    'C:/lib.es5.d.ts',
+    'node_modules/typescript/lib/lib.es5.d.ts',
+    'src/node_modules/@types/node/index.d.ts',
+    'lib.es5.d.ts',
+    'types/lib.dom.d.ts',
+  ]) {
+    assert.throws(
+      () =>
+        twoslasher(
+          `// @filename: ${filename}\nexport {};\n// @filename: index.ts\nexport {};`,
+          'ts'
+        ),
+      /not supported: @filename/
+    );
+  }
+  const result = twoslasher(`const d = new Date();\n//    ^?`, 'ts');
+  assert.equal(result.queries[0].text, 'const d: Date');
+  assert.equal(result.errors.length, 0);
+});
+
+test('the environment cache stays bounded and keeps recently used entries', () => {
+  twoslasher(`const a = 1;`, 'ts');
+  const recent = [...twoslasher.getCacheMap().values()].at(-1);
+  for (let i = 0; i <= ENVIRONMENT_CACHE_LIMIT; i++) {
+    twoslasher(`// @jsxFactory: h${i}\nconst a = 1;`, 'ts');
+    twoslasher(`const a = 1;`, 'ts');
+  }
+  assert.ok(twoslasher.getCacheMap().size <= ENVIRONMENT_CACHE_LIMIT);
+  assert.ok([...twoslasher.getCacheMap().values()].includes(recent));
 });

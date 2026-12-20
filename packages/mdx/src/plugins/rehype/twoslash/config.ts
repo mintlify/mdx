@@ -9,7 +9,11 @@ import { createTwoslasher } from 'twoslash';
 import ts from 'typescript';
 
 import { createFileSystemTypesCache } from './cache-fs.js';
-import { createSandboxedTypeScript, restrictTwoslasher } from './sandbox.js';
+import {
+  createEnvironmentCache,
+  createSandboxedTypeScript,
+  restrictTwoslasher,
+} from './sandbox.js';
 
 export { transformerTwoslash } from '@shikijs/twoslash';
 
@@ -26,6 +30,7 @@ function getSharedTwoslasher(): ReturnType<typeof createTwoslasher> {
     sharedTwoslasher = restrictTwoslasher(
       createTwoslasher({
         tsModule,
+        cache: createEnvironmentCache(),
         compilerOptions: { moduleResolution: ts.ModuleResolutionKind.Bundler },
       }),
       tsModule
@@ -34,7 +39,7 @@ function getSharedTwoslasher(): ReturnType<typeof createTwoslasher> {
   return sharedTwoslasher;
 }
 
-const sharedTypesCache = createFileSystemTypesCache({ salt: `${ts.version}:sandboxed` });
+const sharedTypesCache = createFileSystemTypesCache({ salt: `${ts.version}:sandboxed:isolated` });
 
 function onTwoslashError(err: unknown, code: string, lang: string) {
   console.error(JSON.stringify({ err, code, lang }));

@@ -11,9 +11,14 @@ import {
 import type ts from 'typescript';
 
 type TypeScriptModule = NonNullable<TwoslashOptions['tsModule']>;
+type EnvironmentCache = NonNullable<ReturnType<TwoslashInstance['getCacheMap']>>;
 
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
 const REALPATH_CACHE_LIMIT = 10_000;
+export const ENVIRONMENT_CACHE_LIMIT = 16;
+const FILENAME_NOTATION = /^\s*\/\/\s*@filename:(.*)$/gim;
+const UNSAFE_FILENAME =
+  /^\/|^[a-z]:|\\|(?:^|\/)(?:\.\.|node_modules)(?:\/|$)|(?:^|\/)lib\.(?:[^/]*\.)?d\.ts$/i;
 
 const ALLOWED_HANDBOOK_FLAGS = new Set(
   Object.keys(defaultHandbookOptions)
@@ -198,8 +203,41 @@ function clearVirtualFiles(twoslasher: TwoslashInstance) {
     const program = env.languageService.getProgram();
     for (const fileName of program?.getRootFileNames() ?? []) {
       if (program?.getSourceFile(fileName)?.text) env.createFile(fileName, '');
+      env.sys.deleteFile?.(fileName);
     }
   }
+}
+
+class LruMap<K, V> extends Map<K, V> {
+  constructor(private readonly limit: number) {
+    super();
+  }
+
+  override get(key: K) {
+    const value = super.get(key);
+    if (value !== undefined) this.set(key, value);
+    return value;
+  }
+
+  override set(key: K, value: V) {
+    super.delete(key);
+    super.set(key, value);
+    for (const oldest of this.keys()) {
+      if (this.size <= this.limit) break;
+      this.delete(oldest);
+    }
+    return this;
+  }
+}
+
+export function createEnvironmentCache(): EnvironmentCache {
+  return new LruMap(ENVIRONMENT_CACHE_LIMIT);
+}
+
+function findUnsafeFilenames(code: string): string[] {
+  return Array.from(code.matchAll(FILENAME_NOTATION), ([, name = '']) => name.trim()).filter(
+    (name) => UNSAFE_FILENAME.test(name)
+  );
 }
 
 /**
@@ -222,7 +260,8 @@ export function restrictTwoslasher(
             !ALLOWED_HANDBOOK_FLAGS.has(flag.name.toLowerCase())) ||
           (flag.type === 'compilerOptions' && !ALLOWED_COMPILER_FLAGS.has(flag.name.toLowerCase()))
       )
-      .map((flag) => flag.name);
+      .map((flag) => flag.name)
+      .concat(findUnsafeFilenames(code).map((name) => `filename: ${name}`));
     if (blocked.length) {
       throw new TwoslashError(
         'Disallowed inline compiler flags',
@@ -232,9 +271,8 @@ export function restrictTwoslasher(
     }
     try {
       return twoslasher(code, extension, options);
-    } catch (error) {
+    } finally {
       clearVirtualFiles(twoslasher);
-      throw error;
     }
   }) as TwoslashInstance;
   run.getCacheMap = twoslasher.getCacheMap;

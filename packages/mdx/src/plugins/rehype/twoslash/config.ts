@@ -8,6 +8,7 @@ import type { ShikiTransformerContextCommon } from 'shiki/types';
 import { createTwoslasher } from 'twoslash';
 import ts from 'typescript';
 
+import { DEFAULT_LANG, DEFAULT_LANG_ALIASES } from '../shiki-constants.js';
 import { createFileSystemTypesCache } from './cache-fs.js';
 import {
   createEnvironmentCache,
@@ -157,14 +158,23 @@ function renderMarkdown(this: ShikiTransformerContextCommon, md: string): Elemen
       handlers: {
         code: (state, node: Code) => {
           if (node.lang) {
-            return this.codeToHast(node.value, {
-              ...this.options,
-              transformers: [],
-              meta: {
-                __raw: node.meta ?? undefined,
-              },
-              lang: node.lang,
-            }).children[0] as Element;
+            const lang = node.lang.toLowerCase();
+            const highlight = (lang: string) =>
+              this.codeToHast(node.value, {
+                ...this.options,
+                transformers: [],
+                meta: {
+                  __raw: node.meta ?? undefined,
+                },
+                lang,
+              }).children[0] as Element;
+
+            try {
+              return highlight(DEFAULT_LANG_ALIASES[lang] ?? lang);
+            } catch {
+              // shiki throws when the language is unknown or not loaded yet
+              return highlight(DEFAULT_LANG);
+            }
           }
           return defaultHandlers.code(state, node);
         },

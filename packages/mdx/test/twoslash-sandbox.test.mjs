@@ -202,3 +202,27 @@ test('the environment cache stays bounded and keeps recently used entries', () =
   assert.ok(twoslasher.getCacheMap().size <= ENVIRONMENT_CACHE_LIMIT);
   assert.ok([...twoslasher.getCacheMap().values()].includes(recent));
 });
+
+const docCommentPage = (name, lang) => `\`\`\`ts twoslash
+/**
+ * Example:
+ * \`\`\`${lang}
+ * sample_${name}
+ * \`\`\`
+ */
+function ${name}() {}
+${name}();
+\`\`\``;
+
+for (const [name, lang] of [
+  ['notLoaded', 'elixir'],
+  ['unknown', 'not-a-language'],
+  ['upperCase', 'TS'],
+]) {
+  test(`renders a doc comment with ${lang} code sample`, async () => {
+    const result = await serialize({ source: docCommentPage(name, lang) });
+
+    assert.equal(result.error, undefined);
+    assert.match(result.compiledSource, new RegExp(`sample_${name}`));
+  });
+}
